@@ -1,0 +1,149 @@
+# Cairnport Exchange - isolated Veylorah TESTNET for Phase 2/3.
+# Every service is attached ONLY to vey-isolated, an internal bridge network:
+# Docker gives it no gateway, so containers have no route off the host.
+# No ports are published to the host. Never add mainnet/stagenet services here.
+# --fixed-difficulty is a node-local TEST option (accepted on testnet, refused
+# on production mainnet by blockchain.cpp). Both nodes must use the same value.
+# It changes no source code and makes block production practical on one CPU.
+# --rpc-max-connections-per-private-ip: Phase 4 runs all Haveno nodes behind one IP (172.31.250.40);
+# monerod's default of 25 RPC connections per private IP made it reset Haveno's polls.
+name: cairnport-vey-testnet
+
+# Phase 4 sets VEY_IMAGE to the Haveno-patched build (docker/Dockerfile.veylorah-haveno).
+x-image: &image ${VEY_IMAGE:-cairnport/veylorah-core:candidate2-732625c}
+
+x-wallet: &wallet
+  image: *image
+  restart: "no"
+  depends_on: [vey-node-a]
+  command: >
+    veylorah-wallet-rpc --testnet
+    --daemon-address 172.31.250.10:48081 --trusted-daemon
+    --rpc-bind-ip 0.0.0.0 --rpc-bind-port 48090 --confirm-external-bind
+    --disable-rpc-login --wallet-dir /home/vey/wallets
+    --non-interactive --log-level 1
+
+services:
+  vey-node-a:
+    image: *image
+    hostname: vey-node-a
+    networks: { vey-isolated: { ipv4_address: 172.31.250.10 } }
+    volumes: [node-a:/home/vey/.veylorah]
+    command: >
+      veylorahd --testnet --non-interactive
+      --p2p-bind-ip 0.0.0.0 --p2p-bind-port 48080
+      --rpc-bind-ip 0.0.0.0 --rpc-bind-port 48081 --confirm-external-bind
+      --add-exclusive-node 172.31.250.11:48080
+      --no-igd --no-zmq --disable-dns-checkpoints --log-level 0
+      --fixed-difficulty 100
+      --rpc-max-connections-per-private-ip 200 --rpc-max-connections 400
+
+  vey-node-b:
+    image: *image
+    hostname: vey-node-b
+    networks: { vey-isolated: { ipv4_address: 172.31.250.11 } }
+    volumes: [node-b:/home/vey/.veylorah]
+    command: >
+      veylorahd --testnet --non-interactive
+      --p2p-bind-ip 0.0.0.0 --p2p-bind-port 48080
+      --rpc-bind-ip 0.0.0.0 --rpc-bind-port 48081 --confirm-external-bind
+      --add-exclusive-node 172.31.250.10:48080
+      --no-igd --no-zmq --disable-dns-checkpoints --log-level 0
+      --fixed-difficulty 100
+      --rpc-max-connections-per-private-ip 200 --rpc-max-connections 400
+
+  wallet-buyer:
+    <<: *wallet
+    hostname: wallet-buyer
+    networks: { vey-isolated: { ipv4_address: 172.31.250.21 } }
+    volumes: [buyer:/home/vey/wallets]
+
+  wallet-seller:
+    <<: *wallet
+    hostname: wallet-seller
+    networks: { vey-isolated: { ipv4_address: 172.31.250.22 } }
+    volumes: [seller:/home/vey/wallets]
+
+  wallet-arbitrator:
+    <<: *wallet
+    hostname: wallet-arbitrator
+    networks: { vey-isolated: { ipv4_address: 172.31.250.23 } }
+    volumes: [arbitrator:/home/vey/wallets]
+
+  wallet-miner:
+    <<: *wallet
+    hostname: wallet-miner
+    networks: { vey-isolated: { ipv4_address: 172.31.250.24 } }
+    volumes: [miner:/home/vey/wallets]
+
+  tester:
+    image: *image
+    hostname: tester
+    networks: { vey-isolated: { ipv4_address: 172.31.250.30 } }
+    volumes: ["../tests:/tests:ro", "results:/results"]
+    command: ["sleep", "infinity"]
+
+  # Phase 4: Haveno seed node, arbitrator, buyer and seller in one container (localhost P2P).
+  haveno:
+    image: cairnport/haveno-phase4:v1.13.0-6af6f0bd
+    profiles: ["haveno"]
+    hostname: haveno
+    depends_on: [vey-node-a]
+    networks: { vey-isolated: { ipv4_address: 172.31.250.40 } }
+    volumes: [haveno:/home/vey/haveno]
+    # each node has its own witness credential (here all three nodes share one container and uid, so this
+    # exercises the witness's per-node checks; in production each node runs on its own host)
+    secrets: [witness-arbitrator, witness-alice, witness-bob]
+    # no capabilities and no privilege gain: root in the container cannot read the vey processes' memory
+    # or 0600 files (no CAP_SYS_PTRACE, no CAP_DAC_OVERRIDE)
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    # no core dumps: a dump holds the JVM heap with the account password and unlocked keys (review R4 I-1)
+    ulimits: { core: 0 }
+    environment:
+      XMR_NODE: "http://172.31.250.10:48081"
+      # the trade guard's external rollback witness (a separate host); set CAIRNPORT_WITNESS_OPTS= to run without it
+      CAIRNPORT_JAVA_OPTS: "${CAIRNPORT_WITNESS_OPTS--Dcairnport.witnessUrl=http://172.31.250.50:48100 -Dcairnport.witnessTokenFile=/run/secrets/witness-%n} ${CAIRNPORT_EXTRA_OPTS--Dcairnport.paymentSentNudgeMinutes=2}"
+
+  # External rollback witness for the Haveno trade guard (monotonic compare-and-set counter). In production
+  # it runs on a host the trading node does not control; here it is its own container on the isolated network.
+  witness:
+    image: *image
+    profiles: ["haveno"]
+    hostname: witness
+    networks: { vey-isolated: { ipv4_address: 172.31.250.50 } }
+    volumes: ["../tools/witness:/witness:ro", "witness:/data"]
+    # run by a party other than the traders (here: the arbitrator's operator); it holds SHA-256(token) per node, which IS each node's MAC key: keep node-tokens.json secret (0600)
+    secrets: [witness-node-tokens]
+    user: "0"  # only to give the data volume to uid 10001; the server itself runs as 10001
+    # security pass (SEC-A3 L9): only the capabilities the chown and the uid switch need
+    cap_drop: [ALL]
+    cap_add: [CHOWN, SETUID, SETGID]
+    security_opt: ["no-new-privileges:true"]
+    read_only: true
+    command: ["sh", "-c", "chown 10001:10001 /data && exec setpriv --reuid=10001 --regid=10001 --clear-groups
+              python3 -I /witness/witness.py --dir /data --bind 0.0.0.0 --port 48100 --node-tokens /run/secrets/witness-node-tokens"]
+
+networks:
+  vey-isolated:
+    internal: true
+    driver: bridge
+    ipam:
+      config: [{ subnet: 172.31.250.0/24 }]
+
+volumes:
+  node-a: { labels: { cairnport.test: "true" } }
+  node-b: { labels: { cairnport.test: "true" } }
+  buyer: { labels: { cairnport.test: "true" } }
+  seller: { labels: { cairnport.test: "true" } }
+  arbitrator: { labels: { cairnport.test: "true" } }
+  miner: { labels: { cairnport.test: "true" } }
+  results: { labels: { cairnport.test: "true" } }
+  haveno: { labels: { cairnport.test: "true" } }
+  witness: { labels: { cairnport.test: "true" } }
+
+secrets:
+  witness-arbitrator: { file: ../.secrets/witness/arbitrator.token }
+  witness-alice: { file: ../.secrets/witness/alice.token }
+  witness-bob: { file: ../.secrets/witness/bob.token }
+  witness-node-tokens: { file: ../.secrets/witness/node-tokens.json }
