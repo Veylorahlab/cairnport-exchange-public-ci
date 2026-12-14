@@ -91,7 +91,10 @@ jobs:
           CAIRNPORT_APT_SNAPSHOT: 20261213T120000Z
         run: |
           set -euo pipefail
-          S="http://snapshot.ubuntu.com/ubuntu/$CAIRNPORT_APT_SNAPSHOT"
+          # the snapshot service answers only over https, so the CA list comes first from the live archive (it does not
+          # go into the binaries: the build uses its own OpenSSL from depends)
+          apt-get update && apt-get -y install ca-certificates
+          S="https://snapshot.ubuntu.com/ubuntu/$CAIRNPORT_APT_SNAPSHOT"
           printf 'deb %s jammy main universe\ndeb %s jammy-updates main universe\ndeb %s jammy-security main universe\n' "$S" "$S" "$S" > /etc/apt/sources.list
           rm -f /etc/apt/sources.list.d/*.list /etc/apt/sources.list.d/*.sources
           apt-get -o Acquire::Check-Valid-Until=false update
