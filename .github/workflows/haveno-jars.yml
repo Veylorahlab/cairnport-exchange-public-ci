@@ -83,8 +83,20 @@ jobs:
           - side: b
             runner: ubuntu-22.04
     steps:
-      - name: Base packages
-        run: apt-get update && apt-get -y install ca-certificates curl git gnupg patch build-essential cmake pkg-config python3
+      # The compiler comes from apt, and the binaries change with it (gcc 11.4.0-1ubuntu1~22.04.5 on 14 Dec 2026 changed
+      # both archives). So apt reads a fixed snapshot of the Ubuntu archive, taken when the pinned archives were built.
+      # Move CAIRNPORT_APT_SNAPSHOT only together with new pins in patches/haveno.
+      - name: Base packages (Ubuntu archive snapshot)
+        env:
+          CAIRNPORT_APT_SNAPSHOT: 20261213T120000Z
+        run: |
+          set -euo pipefail
+          S="http://snapshot.ubuntu.com/ubuntu/$CAIRNPORT_APT_SNAPSHOT"
+          printf 'deb %s jammy main universe\ndeb %s jammy-updates main universe\ndeb %s jammy-security main universe\n' "$S" "$S" "$S" > /etc/apt/sources.list
+          rm -f /etc/apt/sources.list.d/*.list /etc/apt/sources.list.d/*.sources
+          apt-get -o Acquire::Check-Valid-Until=false update
+          apt-get -y install ca-certificates curl git gnupg patch build-essential cmake pkg-config python3
+          dpkg-query -W gcc-11 g++-11 binutils libc6-dev cmake
       - name: Rust (FCMP++ library)
         run: |
           set -euo pipefail
