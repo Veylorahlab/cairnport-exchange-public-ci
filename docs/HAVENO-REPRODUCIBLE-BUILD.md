@@ -29,15 +29,24 @@ is gone.
 
 | File | SHA-256 |
 |---|---|
-| `cairnport-vey-bins-linux-x86_64.tar.gz` | `39dc4e431de12c6aafdd9fddf3574fb17c2c4dee4c89ec558061361a09456247` |
-| `monerod` (veylorahd) | `07415fc40e55bd303e4cd080a40f36eb2111c0ba4c6149d9215ed146bd70d5a2` |
-| `monero-wallet-rpc` (veylorah-wallet-rpc) | `6e1b7e10da168b77a4d6a90b104f491cd6176c3fb03d34a5d05307ec9152466a` |
+| `cairnport-vey-bins-linux-x86_64.tar.gz` | `8bbefac31a043fe9df0f74c9edf9825fa6af363b5f95a71138fbe2abb9984f83` |
+| `monerod` (veylorahd) | `40b0d921c555b2fa7c28f9464afd0508f8f1e3541b4c3899600c2e2b57318779` |
+| `monero-wallet-rpc` (veylorah-wallet-rpc) | `d021e197802eafa5d84f9dcc5ea81c27e13d52ada541954a16ae7874a0cda70a` |
 
-It was built twice from clean on a developer machine, in the workflow's container image and under the workflow's
+These are the hashes the workflow's two wallet-bins sides both produce (13 Dec 2026, patches/haveno 0221). The earlier pin `39dc4e43…` was built twice from clean on a developer machine; CI does not reproduce it, so it was replaced. That earlier archive was built in the workflow's container image and under the workflow's
 paths (`/__w/-cairnport-exchange/-cairnport-exchange/veylorah`, `HOME=/github/home`), with the same commands
 (`-j4`, both at once) and `SOURCE_DATE_EPOCH=1794873600`, which the job sets so that OpenSSL's "built on" date is
-fixed; both archives were byte for byte the same. `tools/recover_trapped.py` and `tests/phase5/setup5.py`
-pin the wallet-rpc hash above.
+fixed; both archives were byte for byte the same. `tools/recover_trapped.py` knows both wallet-rpc builds; `tests/phase5/setup5.py` (the local test
+stack) still pins the earlier `6e1b7e10…`.
+
+**Testnet and mainnet builds.** The table above is the testnet archive (public FCMP++ testnet heights; its
+wallet-rpc refuses mainnet). Run the workflow with `network: mainnet` (or push a tag containing `mainnet`) to build
+the wallet binaries from the FCMP++ mainnet release v0.19.0.0-fcmp24000 (`481e659`) without the testnet option;
+the jars are then built with `-PcairnportVeyNetwork=mainnet`, which needs its own pin in `havenoDeps`
+(patches/haveno 0222: archive `2847469ad95c4e5d837d6e093daf91e45afe9b8052a4285ed739d90cadde6225`, monerod
+`5988d492a9c1e60bad1cc5a17d6778d17b1f028f0a0740d151e2f3166e7b3c1c`, monero-wallet-rpc
+`56ccae0185a8fb1d3de1a6a8820809bfc0377a0080e13ad7b2556f94992ff2f6`, the same on both CI sides). The signed
+release lists the network in `VEY-NETWORK`.
 
 **Where the Haveno build gets the archive.** Nowhere on the network: `havenoDeps` reads
 `<haveno>/.localnet/cairnport-vey-bins-linux-x86_64.tar.gz` and fails if it is missing or does not match the pin

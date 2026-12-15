@@ -27,14 +27,27 @@ name: Haveno jars
 
 on:
   workflow_dispatch:
+    inputs:
+      network:
+        description: "VEY network the jars' wallet binaries are for (testnet or mainnet)"
+        required: false
+        default: testnet
+        type: choice
+        options: [testnet, mainnet]
+      unit_tests:
+        description: "Also run the Cairnport admin unit tests (side a, after the jars)"
+        required: false
+        default: false
+        type: boolean
   push:
+    # haveno-v* builds testnet jars; a tag that contains "mainnet" (haveno-v1.2.3-mainnet) builds mainnet jars.
     tags: ["haveno-v*"]
 
 permissions:
   contents: read
 
 concurrency:
-  group: haveno-jars-${{ github.ref }}
+  group: haveno-jars-${{ github.ref }}-${{ inputs.network || 'tag' }}
   cancel-in-progress: true
 
 env:
@@ -42,7 +55,10 @@ env:
   # v1.13.0
   HAVENO_COMMIT: 6af6f0bd65fa257465a6c0b733a00efcf9522af2
   VEYLORAH_REPO: https://github.com/Veylorahlab/veylorah
-  VEYLORAH_COMMIT: 56207ef217bfeb130a64c80162cc3ad2fbf3268a
+  # NET picks the wallet binaries: testnet = 56207ef with the public FCMP++ testnet heights (refuses mainnet);
+  # mainnet = the FCMP++ mainnet release v0.19.0.0-fcmp24000. Haveno pins one archive per network (patches/haveno 0222).
+  NET: ${{ inputs.network || (contains(github.ref_name, 'mainnet') && 'mainnet' || 'testnet') }}
+  VEYLORAH_COMMIT: ${{ (inputs.network || (contains(github.ref_name, 'mainnet') && 'mainnet' || 'testnet')) == 'mainnet' && '481e65997824ec7e0fb57c4827b96cb76b599e35' || '56207ef217bfeb130a64c80162cc3ad2fbf3268a' }}
   # Build JDK: the Liberica 21 build Haveno's own packaging pins (patches/haveno 0113, desktop/package/package.gradle).
   JDK_URL: https://download.bell-sw.com/java/21.0.13.1+5/bellsoft-jdk21.0.13.1+5-linux-amd64-full.tar.gz
   JDK_SHA256: 44e6036a72dd87065e546fde967f5c5cfe0b3a58322e52f2e7a4e196416bf643
@@ -58,6 +74,11 @@ jobs:
       image: ubuntu:22.04@sha256:b000e69a50ff940390233025e7a337fb8469b509e2334fa4d018ac30f3e18cdb
       env:
         DEBIAN_FRONTEND: noninteractive
+    # The binaries record the source path (debug info, __FILE__), so the source always sits at this fixed path,
+    # the workspace path of urbangym32/-cairnport-exchange, where the pinned archive was built. A fork or mirror
+    # with another repository name then still builds the pinned bytes.
+    env:
+      VEY_SRC: /__w/-cairnport-exchange/-cairnport-exchange/veylorah
     strategy:
       fail-fast: false
       matrix:
@@ -68,7 +89,16 @@ jobs:
             runner: ubuntu-22.04
     steps:
       - name: Base packages
-        run: apt-get update && apt-get -y install ca-certificates curl git gnupg patch build-essential cmake pkg-config python3
+        # The compiler and C++ runtime end up in the binaries, so they come from a fixed Ubuntu snapshot: a plain
+        # apt-get update took a gcc/libstdc++ security update on 14 Dec 2026 and the archive no longer matched its pin.
+        # ca-certificates comes first from the normal archive, since the snapshot service answers over HTTPS only.
+        run: |
+          set -euo pipefail
+          apt-get update && apt-get -y install --no-install-recommends ca-certificates
+          sed -i -E 's#https?://(archive|security)\.ubuntu\.com/ubuntu/?#https://snapshot.ubuntu.com/ubuntu/20261214T140000Z/#' /etc/apt/sources.list
+          apt-get -o Acquire::Check-Valid-Until=false update
+          apt-get -y install curl git gnupg patch build-essential cmake pkg-config python3
+          dpkg-query -W gcc-12-base libstdc++6 g++-11
       - name: Rust (FCMP++ library)
         run: |
           set -euo pipefail
@@ -84,16 +114,16 @@ jobs:
         run: |
           set -euo pipefail
           git config --global --add safe.directory '*'
-          git init -q veylorah && cd veylorah
+          mkdir -p "$VEY_SRC" && git init -q "$VEY_SRC" && cd "$VEY_SRC"
           git fetch -q --depth 1 "$VEYLORAH_REPO" "$VEYLORAH_COMMIT"
           git -c advice.detachedHead=false checkout -q "$VEYLORAH_COMMIT"
           test "$(git rev-parse HEAD)" = "$VEYLORAH_COMMIT"
           git submodule update -q --init --recursive --depth 1
-          for p in ../cairnport/patches/veylorah-fcmp/0*.patch; do patch -p1 --forward --batch --fuzz=0 < "$p"; done
+          for p in "$GITHUB_WORKSPACE"/cairnport/patches/veylorah-fcmp/0*.patch; do patch -p1 --forward --batch --fuzz=0 < "$p"; done
       # Veylorah's "make depends", with the public FCMP++ testnet's fork heights (v17 at 120, v18 at 140): the
       # exchange runs only on the VEY testnet today, and the archive Haveno pins was built with these heights.
       - name: Build (Veylorah depends, static, public FCMP++ testnet heights)
-        working-directory: veylorah
+        working-directory: ${{ env.VEY_SRC }}
         # OpenSSL writes its build time ("built on: ...") into the binaries unless SOURCE_DATE_EPOCH is set; fixed to
         # the archive's tar mtime (2026-11-17 00:00 UTC) so two builds give the same bytes.
         env:
@@ -102,14 +132,16 @@ jobs:
           set -euo pipefail
           make -C contrib/depends HOST=x86_64-unknown-linux-gnu -j"$(nproc)"
           mkdir -p build/x86_64-unknown-linux-gnu/release && cd build/x86_64-unknown-linux-gnu/release
-          USE_DEVICE_TREZOR_MANDATORY=1 cmake -DCMAKE_TOOLCHAIN_FILE="$GITHUB_WORKSPACE/veylorah/contrib/depends/x86_64-unknown-linux-gnu/share/toolchain.cmake" \
-            -DVEYLORAH_PUBLIC_FCMP_TESTNET=ON ../../..
+          case $NET in testnet) netflag=-DVEYLORAH_PUBLIC_FCMP_TESTNET=ON;; mainnet) netflag=-DVEYLORAH_PUBLIC_FCMP_TESTNET=OFF;; *) exit 1;; esac
+          echo "VEY network: $NET, Veylorah $VEYLORAH_COMMIT, $netflag"
+          USE_DEVICE_TREZOR_MANDATORY=1 cmake -DCMAKE_TOOLCHAIN_FILE="$VEY_SRC/contrib/depends/x86_64-unknown-linux-gnu/share/toolchain.cmake" \
+            "$netflag" ../../..
           make -j"$(nproc)" daemon wallet_rpc_server
       - name: Pack cairnport-vey-bins-linux-x86_64.tar.gz (deterministic)
         run: |
           set -euo pipefail
           mkdir -p pack out
-          b=veylorah/build/x86_64-unknown-linux-gnu/release/bin
+          b=$VEY_SRC/build/x86_64-unknown-linux-gnu/release/bin
           install -m 0755 "$b/veylorahd" pack/monerod
           install -m 0755 "$b/veylorah-wallet-rpc" pack/monero-wallet-rpc
           tar --sort=name --mtime='2026-11-17 00:00:00Z' --owner=0 --group=0 --numeric-owner \
@@ -195,8 +227,11 @@ jobs:
         run: |
           set -euo pipefail
           umask 022
-          bash cairnport/scripts/build-jitpack-deps.sh "$PWD/haveno" "$RUNNER_TEMP/jitpack"
-          bash cairnport/scripts/build-monero-java.sh "$PWD/haveno" "$RUNNER_TEMP/monero-java"
+          # Maven Central answers runners' bursts with HTTP 429 now and then, and Maven 3.8 does not retry
+          # that. Both scripts can run again over their own work dirs, so retry each one a few times.
+          retry() { local i; for i in 1 2 3 4; do "$@" && return 0; echo "attempt $i failed; retrying in $((i * 60)) s" >&2; sleep $((i * 60)); done; "$@"; }
+          retry bash cairnport/scripts/build-jitpack-deps.sh "$PWD/haveno" "$RUNNER_TEMP/jitpack"
+          retry bash cairnport/scripts/build-monero-java.sh "$PWD/haveno" "$RUNNER_TEMP/monero-java"
           # havenoDeps (build.gradle) refuses this archive unless it matches the SHA-256 pinned there.
           install -m 0644 bins/cairnport-vey-bins-linux-x86_64.tar.gz haveno/.localnet/
       - name: Build the jars
@@ -204,17 +239,31 @@ jobs:
         run: |
           set -euo pipefail
           umask 022
-          ./gradlew --no-daemon --max-workers=2 -Porg.gradle.java.installations.auto-download=false \
+          ./gradlew --no-daemon --max-workers=2 -Porg.gradle.java.installations.auto-download=false -PcairnportVeyNetwork="$NET" \
             :daemon:shadowJar :seednode:shadowJar :desktop:shadowJar
+      - name: Cairnport admin unit tests (side a, when asked)
+        if: matrix.side == 'a' && inputs.unit_tests
+        working-directory: haveno
+        run: |
+          set -euo pipefail
+          ./gradlew --no-daemon --max-workers=2 -Porg.gradle.java.installations.auto-download=false \
+            :core:test --tests 'haveno.core.cairnport.admin.*' || {
+            # print the failing tests' messages and stack traces, which the console summary leaves out
+            grep -h -A25 '<failure' core/build/test-results/test/*.xml | head -300; exit 1; }
       - name: Normalize and list
         run: |
           set -euo pipefail
           mkdir out
           for m in daemon seednode desktop; do
-            python3 -I cairnport/scripts/normalize-jar.py "haveno/$m/build/libs/$m-all.jar" "out/$m.jar"
+            # desktop sets a project version, so its jar is desktop-<version>-all.jar; take the one fat jar.
+            jars=(haveno/$m/build/libs/$m-*all.jar haveno/$m/build/libs/$m-all.jar)
+            jars=($( { ls -1 "${jars[@]}" 2>/dev/null || true; } | sort -u))
+            [ "${#jars[@]}" -eq 1 ] || { echo "expected one $m fat jar, found: ${jars[*]:-none}" >&2; exit 1; }
+            python3 -I cairnport/scripts/normalize-jar.py "${jars[0]}" "out/$m.jar"
           done
           cp bins/BINS-SHA256SUMS out/BINS-SHA256SUMS
           echo "$HAVENO_SERIES" > out/HAVENO-SERIES
+          echo "$NET" > out/VEY-NETWORK
           (cd out && sha256sum daemon.jar seednode.jar desktop.jar) > out/HAVENO-SHA256SUMS
           cat out/HAVENO-SHA256SUMS
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -241,7 +290,7 @@ jobs:
         run: |
           set -euo pipefail
           ok=1
-          for f in HAVENO-SERIES HAVENO-SHA256SUMS BINS-SHA256SUMS daemon.jar seednode.jar desktop.jar; do
+          for f in VEY-NETWORK HAVENO-SERIES HAVENO-SHA256SUMS BINS-SHA256SUMS daemon.jar seednode.jar desktop.jar; do
             if cmp -s "a/$f" "b/$f"; then echo "same: $f"; else echo "::error::$f differs between the two builds"; ok=0; fi
           done
           cat a/HAVENO-SHA256SUMS a/BINS-SHA256SUMS
@@ -263,7 +312,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir release
-          cp a/daemon.jar a/seednode.jar a/desktop.jar a/HAVENO-SHA256SUMS a/BINS-SHA256SUMS a/HAVENO-SERIES release/
+          cp a/daemon.jar a/seednode.jar a/desktop.jar a/HAVENO-SHA256SUMS a/BINS-SHA256SUMS a/HAVENO-SERIES a/VEY-NETWORK release/
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: haveno-jars-matching
