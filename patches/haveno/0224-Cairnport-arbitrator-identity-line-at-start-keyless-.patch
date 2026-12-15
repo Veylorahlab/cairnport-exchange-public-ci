@@ -1,4 +1,4 @@
-From 2fb0cd79c7f61a7eaa5be2e8372bf26f48ad8258 Mon Sep 17 00:00:00 2001
+From 0e6e865ef4409a3cafceda7d0bb88454c2d5607a Mon Sep 17 00:00:00 2001
 From: Cairnport <cairnport@localhost>
 Date: Mon, 14 Dec 2026 21:35:52 +0000
 Subject: [PATCH] Cairnport: arbitrator identity line at start + keyless

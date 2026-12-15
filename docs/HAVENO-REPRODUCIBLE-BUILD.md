@@ -39,11 +39,6 @@ paths (`/__w/-cairnport-exchange/-cairnport-exchange/veylorah`, `HOME=/github/ho
 fixed; both archives were byte for byte the same. `tools/recover_trapped.py` knows both wallet-rpc builds; `tests/phase5/setup5.py` (the local test
 stack) still pins the earlier `6e1b7e10…`.
 
-**Compiler snapshot.** The compiler comes from Ubuntu's apt archive, and the binaries change when Ubuntu updates it
-(gcc `11.4.0-1ubuntu1~22.04.5`, 14 Dec 2026, changed both archives). So the wallet-bins job reads a fixed snapshot of
-the archive (`CAIRNPORT_APT_SNAPSHOT=20261213T120000Z`, snapshot.ubuntu.com), the state when both pins were built.
-Move that date only together with new pins.
-
 **Testnet and mainnet builds.** The table above is the testnet archive (public FCMP++ testnet heights; its
 wallet-rpc refuses mainnet). Run the workflow with `network: mainnet` (or push a tag containing `mainnet`) to build
 the wallet binaries from the FCMP++ mainnet release v0.19.0.0-fcmp24000 (`481e659`) without the testnet option;
